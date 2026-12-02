@@ -7,6 +7,7 @@ export function toUserResponse(user: User) {
     email: user.email,
     phoneNumber: user.phoneNumber,
     role: user.role,
+    operatorId: user.operatorId ?? null,
     createdAt: user.createdAt,
     updatedAt: user.updatedAt,
   };
