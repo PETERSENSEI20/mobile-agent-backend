@@ -34,7 +34,7 @@ export class MoneyAdjustmentsController {
     @Query() query: ListMoneyAdjustmentsDto,
     @Req() request: AuthenticatedRequest,
   ) {
-    return this.adjustments.findAll(request.user, query.operatorId);
+    return this.adjustments.findAll(request.user, query);
   }
 
   @Get(':id')

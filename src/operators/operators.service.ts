@@ -15,6 +15,9 @@ import { Operator } from './entities/operator.entity';
 import { User } from '../users/entities/user.entity';
 import { UserRole } from '../users/enums/user-role.enum';
 import { toUserResponse } from '../users/dto/user-response.dto';
+import { ListOperatorsDto } from './dto/list-operators.dto';
+import { operatorFilter, pageFilters } from '../common/database/list-filters';
+import { assertOperatorManager } from '../common/permissions/operator-access';
 import { roundMoney } from '../common/utils/money';
 
 @Injectable()
@@ -53,21 +56,23 @@ export class OperatorsService {
     return this.toResponse(await this.operators.save(operator));
   }
 
-  async findAll(actor: User) {
-    if (actor.role !== UserRole.SuperAdmin && !actor.operatorId) {
-      return [];
-    }
+  async findAll(actor: User, filters: ListOperatorsDto) {
+    assertOperatorManager(actor, actor.operatorId ?? '');
+    operatorFilter(actor, filters.operatorId);
 
-    const operators = await this.operators.find({
-      where: actor.role === UserRole.SuperAdmin ? {} : { id: actor.operatorId! },
-      relations: { users: true },
-      order: { name: 'ASC', id: 'ASC' },
-    });
+    const query = this.operators.createQueryBuilder('operator').leftJoinAndSelect('operator.users', 'user');
 
-    return operators.map((operator) => this.toResponse(operator));
+    if (actor.role !== UserRole.SuperAdmin) query.andWhere('operator.id = :scope', { scope: actor.operatorId });
+    if (filters.operatorId) query.andWhere('operator.id = :operatorId', { operatorId: filters.operatorId });
+    if (filters.search) query.andWhere('operator.name ILIKE :search', { search: `%${filters.search}%` });
+    if (filters.country) query.andWhere('operator.country = :country', { country: filters.country });
+
+    return (await pageFilters(query, 'operator', filters).getMany()).map((operator) => this.toResponse(operator));
   }
 
   async findOne(id: string, actor: User) {
+    assertOperatorManager(actor, id);
+
     if (actor.role !== UserRole.SuperAdmin && actor.operatorId !== id) {
       throw new ForbiddenException('You can only view your own operator');
     }
@@ -125,9 +130,18 @@ export class OperatorsService {
         operator.specificNumbers = dto.specificNumbers;
       }
 
-      if (Object.keys(dto).length) {
+      if (Object.values(dto).some((value) => value !== undefined)) {
         await operators.save(operator);
       }
+    }).catch((error: unknown) => {
+      if (
+        error instanceof QueryFailedError &&
+        (error.driverError as { constraint?: string }).constraint === 'CHK_operators_in_use_prefixes'
+      ) {
+        throw new ConflictException('Cannot remove specific numbers used by existing operator users');
+      }
+
+      throw error;
     });
 
     return this.findOne(id, actor);
@@ -228,7 +242,6 @@ export class OperatorsService {
       },
 
       users: (operator.users ?? []).map(toUserResponse),
-      transactions: [],
       createdAt: operator.createdAt,
       updatedAt: operator.updatedAt,
     };

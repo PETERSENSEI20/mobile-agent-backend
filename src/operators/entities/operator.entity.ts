@@ -9,6 +9,8 @@ import {
 } from 'typeorm';
 
 import { User } from '../../users/entities/user.entity';
+import { Transaction } from '../../operations/transactions/entities/transaction.entity';
+import type { Relation } from 'typeorm';
 
 const money = {
   type: 'numeric' as const,
@@ -81,6 +83,9 @@ export class Operator {
 
   @OneToMany(() => User, (user) => user.operator)
   users: User[];
+
+  @OneToMany(() => Transaction, (transaction) => transaction.operator)
+  transactions: Relation<Transaction[]>;
 
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;

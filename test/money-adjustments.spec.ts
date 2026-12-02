@@ -8,6 +8,7 @@ import request from 'supertest';
 
 import { MoneyAdjustment } from '../src/operations/money-adjustments/entities/money-adjustment.entity';
 import { OperationsModule } from '../src/operations/operations.module';
+import { Transaction } from '../src/operations/transactions/entities/transaction.entity';
 import { Operator } from '../src/operators/entities/operator.entity';
 import { OperatorsModule } from '../src/operators/operators.module';
 import { User } from '../src/users/entities/user.entity';
@@ -31,7 +32,14 @@ describe('Initial amounts and money adjustments', () => {
     update: jest.fn(),
   };
 
+  const listBuilder = {
+    leftJoinAndSelect: jest.fn().mockReturnThis(), andWhere: jest.fn().mockReturnThis(),
+    orderBy: jest.fn().mockReturnThis(), addOrderBy: jest.fn().mockReturnThis(),
+    take: jest.fn().mockReturnThis(), skip: jest.fn().mockReturnThis(), getMany: jest.fn(),
+  };
+
   const adjustments = {
+    createQueryBuilder: jest.fn(() => listBuilder),
     manager: { transaction: jest.fn() },
     create: jest.fn((value) => Object.assign(new MoneyAdjustment(), value)),
     save: jest.fn(),
@@ -58,6 +66,7 @@ describe('Initial amounts and money adjustments', () => {
       .overrideProvider(getRepositoryToken(User)).useValue(users)
       .overrideProvider(getRepositoryToken(Operator)).useValue(operators)
       .overrideProvider(getRepositoryToken(MoneyAdjustment)).useValue(adjustments)
+      .overrideProvider(getRepositoryToken(Transaction)).useValue({})
       .compile();
 
     app = module.createNestApplication();
@@ -96,6 +105,7 @@ describe('Initial amounts and money adjustments', () => {
     });
 
     records = [];
+    listBuilder.getMany.mockImplementation(async () => records);
     users.findOneBy.mockResolvedValue(actor);
     operators.findOne.mockImplementation(async () => copyOperator());
     operators.save.mockImplementation(async (value) => {
@@ -193,7 +203,7 @@ describe('Initial amounts and money adjustments', () => {
 
     const positive = await request(app.getHttpServer()).post(path)
       .set('Authorization', await authorization())
-      .send({ target: 'realActualCash', adjustmentType: 'positive', adjustmentAmount: 0.105, currency: 'USD' })
+      .send({ reason: 'Test adjustment', target: 'realActualCash', adjustmentType: 'positive', adjustmentAmount: 0.105, currency: 'USD' })
       .expect(201);
 
     expect(positive.body).toMatchObject({
@@ -213,7 +223,7 @@ describe('Initial amounts and money adjustments', () => {
 
     const negative = await request(app.getHttpServer()).post(path)
       .set('Authorization', await authorization())
-      .send({ operatorId, target: 'electronicActualBalance', adjustmentType: 'negative', adjustmentAmount: 0.2, currency: 'CDF' })
+      .send({ reason: 'Test adjustment', operatorId, target: 'electronicActualBalance', adjustmentType: 'negative', adjustmentAmount: 0.2, currency: 'CDF' })
       .expect(201);
 
     expect(negative.body).toMatchObject({ amountBeforeAdjustment: 20, amountAfterAdjustment: 19.8 });
@@ -233,7 +243,7 @@ describe('Initial amounts and money adjustments', () => {
 
   it('rejects overdrafts, spoofed actors, other operators, uninitialized funds, and rolls back if audit storage fails', async () => {
     const path = '/api/operations/money-adjustments';
-    const body = { target: 'realActualCash', adjustmentType: 'negative', adjustmentAmount: 10.01, currency: 'USD' };
+    const body = { reason: 'Test adjustment', target: 'realActualCash', adjustmentType: 'negative', adjustmentAmount: 10.01, currency: 'USD' };
 
     await request(app.getHttpServer()).post(path).send(body).expect(401);
 

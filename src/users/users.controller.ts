@@ -5,14 +5,13 @@ import { UpdateUserDto } from './dto/update-user.dto';
 import { ListUsersDto } from './dto/list-users.dto';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import type { AuthenticatedRequest } from '../auth/jwt-auth.guard';
-import { OptionalJwtAuthGuard } from '../auth/optional-jwt-auth.guard';
 
 @Controller('users')
 export class UsersController {
   constructor(private readonly users: UsersService) {}
 
   @Post()
-  @UseGuards(OptionalJwtAuthGuard)
+  @UseGuards(JwtAuthGuard)
   create(@Body() dto: CreateUserDto, @Req() request: AuthenticatedRequest) {
     return this.users.create(dto, request.user);
   }
@@ -20,7 +19,7 @@ export class UsersController {
   @Get()
   @UseGuards(JwtAuthGuard)
   findAll(@Query() query: ListUsersDto, @Req() request: AuthenticatedRequest) {
-    return this.users.findAll(query.role, request.user);
+    return this.users.findAll(query, request.user);
   }
 
   @Get(':id')

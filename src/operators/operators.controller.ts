@@ -10,6 +10,7 @@ import {
   Patch,
   Post,
   Req,
+  Query,
   UseGuards,
 } from '@nestjs/common';
 
@@ -17,6 +18,7 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import type { AuthenticatedRequest } from '../auth/jwt-auth.guard';
 import { CreateOperatorDto } from './dto/create-operator.dto';
 import { UpdateOperatorDto } from './dto/update-operator.dto';
+import { ListOperatorsDto } from './dto/list-operators.dto';
 import { OperatorsService } from './operators.service';
 
 @Controller('operators')
@@ -30,8 +32,8 @@ export class OperatorsController {
   }
 
   @Get()
-  findAll(@Req() request: AuthenticatedRequest) {
-    return this.operators.findAll(request.user);
+  findAll(@Req() request: AuthenticatedRequest, @Query() query: ListOperatorsDto) {
+    return this.operators.findAll(request.user, query);
   }
 
   @Get(':id')

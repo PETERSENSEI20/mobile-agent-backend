@@ -4,6 +4,7 @@ import { compare, hashSync } from 'bcryptjs';
 import { UsersService } from '../users/users.service';
 import { toUserResponse } from '../users/dto/user-response.dto';
 import { LoginDto } from './dto/login.dto';
+import { USER_PASSWORD_PATTERN } from '../common/constants/credentials';
 
 @Injectable()
 export class AuthService {
@@ -12,9 +13,9 @@ export class AuthService {
   constructor(private readonly users: UsersService, private readonly jwt: JwtService) {}
 
   async login(dto: LoginDto) {
-    const user = await this.users.findForLogin(dto.identifier);
+    const user = await this.users.findForLogin(dto.identifier, dto.countryNumberPrefix);
     const matches = await compare(dto.password, user?.password ?? this.dummyHash);
-    if (!user || !matches || Buffer.byteLength(dto.password, 'utf8') > 72) {
+    if (!user || !matches || !USER_PASSWORD_PATTERN.test(dto.password)) {
       throw new UnauthorizedException('Invalid credentials');
     }
     return {

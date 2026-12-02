@@ -19,8 +19,8 @@ it('seeds the requested superAdmin with a hashed password and preserves an exist
   };
   const users = repository as unknown as Repository<User>;
   await seedSuperAdmin(users);
-  expect(stored).toMatchObject({ email: 'superadmin@gmail.com', phoneNumber: '0999999999', role: UserRole.SuperAdmin });
-  expect(await compare('password123', stored!.password!)).toBe(true);
+  expect(stored).toMatchObject({ email: 'superadmin@gmail.com', phoneNumber: '999999999', countryNumberPrefix: '+243', role: UserRole.SuperAdmin });
+  expect(await compare('000000', stored!.password!)).toBe(true);
   const originalPassword = stored!.password;
   await seedSuperAdmin(users);
   expect(stored!.password).toBe(originalPassword);

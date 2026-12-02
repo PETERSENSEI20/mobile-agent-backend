@@ -1,5 +1,7 @@
 import { Transform } from 'class-transformer';
-import { IsEmail, IsEnum, IsNotEmpty, IsString, IsUUID, MaxLength, MinLength, ValidateIf } from 'class-validator';
+import { IsEmail, IsEnum, IsNotEmpty, IsString, IsUUID, Matches, MaxLength, ValidateIf } from 'class-validator';
+
+import { COUNTRY_NUMBER_PREFIX_PATTERN, DEFAULT_COUNTRY_NUMBER_PREFIX } from '../../common/constants/credentials';
 import { UserRole } from '../enums/user-role.enum';
 
 const trim = ({ value }: { value: unknown }) => typeof value === 'string' ? value.trim() : value;
@@ -12,26 +14,26 @@ export class CreateUserDto {
   name: string;
 
   @Transform(({ value }: { value: unknown }) => typeof value === 'string' ? value.trim().toLowerCase() : value)
+  @ValidateIf((_, value) => value !== undefined && value !== null)
   @IsEmail()
   @MaxLength(254)
-  email: string;
+  email?: string | null;
 
   @Transform(trim)
   @IsString()
   @IsNotEmpty()
-  @MaxLength(100)
+  @MaxLength(15)
   phoneNumber: string;
 
+  @Transform(trim)
   @IsString()
-  @MinLength(8)
-  @MaxLength(72)
-  password: string;
+  @Matches(COUNTRY_NUMBER_PREFIX_PATTERN)
+  countryNumberPrefix?: string = DEFAULT_COUNTRY_NUMBER_PREFIX;
 
-  @ValidateIf((_, value) => value !== undefined)
   @IsEnum(UserRole)
-  role?: UserRole;
+  role: UserRole;
 
-  @ValidateIf((_, value) => value !== undefined)
+  @ValidateIf((dto: CreateUserDto, value) => dto.role !== UserRole.SuperAdmin || (value !== undefined && value !== null))
   @IsUUID()
-  operatorId?: string;
+  operatorId?: string | null;
 }
