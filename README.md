@@ -1,6 +1,6 @@
 # Mobile Agent Backend
 
-NestJS 11, TypeORM, PostgreSQL, and JWT authentication. Requires Node.js 22.12+ and a PostgreSQL database, which you can create through pgAdmin.
+NestJS 11, TypeORM, PostgreSQL, and JWT authentication. Requires Node.js 22.12+ and a PostgreSQL database
 
 ## Setup
 
@@ -20,15 +20,17 @@ NestJS 11, TypeORM, PostgreSQL, and JWT authentication. Requires Node.js 22.12+ 
 ```json
 {
   "name": "Jane Doe",
-  "email": "jane@example.com",
-  "phoneNumber": "+27 82 123 4567",
-  "password": "a-long-password"
+  "phoneNumber": "990512555",
+  "role": "user",
+  "operatorId": "<operator-uuid>"
 }
 ```
 
-Returns public user fields with UUID, role, and timestamps. Email and phone number are unique. Email is trimmed and lowercased; phone numbers are trimmed and otherwise stored as supplied, with no strict format. Passwords require 8 characters minimum and 72 UTF-8 bytes maximum and are hashed with bcrypt (cost 12).
+Requires a Bearer token. Every creation request must provide `name`, `phoneNumber`, `role`, and, except for superAdmins, `operatorId`. `email` is optional for all roles and may be omitted or `null`; when supplied, it is trimmed, lowercased, and unique. `countryNumberPrefix` defaults to `+243` and can be supplied as a country calling code such as `+242`.
 
-Public creation defaults to `user`. Creating a privileged or operator-linked user requires a Bearer token. The database supports `superAdmin`, `admin`, `agent`, and `user`.
+Phone numbers are stored as exactly nine national digits. `990512555`, `0990512555`, and `+243990512555` normalize to the same phone identity under `+243`. The pair `(countryNumberPrefix, phoneNumber)` is unique. For admins, agents, and clients, the first two national digits must match one of their operator's `specificNumbers`. SuperAdmins are exempt from the operator-prefix requirement and can omit an operator, but still use a nine-digit national number and a country calling code.
+
+Do not include a password in the creation request. The server assigns `000000`, stored as a bcrypt hash (cost 12), for every new user. Passwords used for login, password updates, and transaction confirmation must be strings containing **exactly six digits**, preserving leading zeros. Passwords and hashes are never returned.
 
 To create an admin or agent as superAdmin, supply both `role` and `operatorId`:
 
@@ -36,26 +38,35 @@ To create an admin or agent as superAdmin, supply both `role` and `operatorId`:
 {
   "name": "Operator Admin",
   "email": "admin@example.com",
-  "phoneNumber": "0990512555",
-  "password": "password123",
+  "phoneNumber": "990512555",
+  "countryNumberPrefix": "+243",
   "role": "admin",
   "operatorId": "<operator-uuid>"
 }
 ```
 
-An operator admin can create admins, agents, and ordinary users for their own operator. Their operator is assigned automatically when omitted; selecting a different operator returns `403`. Agents and ordinary users cannot create admins or agents. Admins and agents must always have an existing operator, enforced by both the API and database constraints. Only superAdmin can create another superAdmin.
+Creation permissions:
+
+- SuperAdmin can create any role, specifying an operator for every non-superAdmin.
+- Operator admins can create admins and agents for their own operator. They cannot create clients.
+- Agents can create clients (`role: "user"`) for their own operator. They cannot create admins or agents.
+- Clients cannot create users. Public registration is unavailable.
+
+`operatorId` is explicit and mandatory for every non-superAdmin creation request, including requests from an operator admin or agent. Choosing another operator returns `403`.
 
 ### User CRUD (Bearer token required)
 
 - `GET /api/users`: get all users.
 - `GET /api/users?role=agent`: filter by `superAdmin`, `admin`, `agent`, or `user`.
 - `GET /api/users/:id`: get one user by UUID.
-- `PATCH /api/users/:id`: edit any supplied `name`, `email`, `phoneNumber`, `password`, or `role` fields. Password changes are hashed; omitted fields remain unchanged.
+- `PATCH /api/users/:id`: edit allowed supplied fields such as `name`, optional `email`, `phoneNumber`, `countryNumberPrefix`, or six-digit `password`. Password changes are hashed; omitted fields remain unchanged. `email: null` clears an email.
 - `DELETE /api/users/:id`: delete a user, returning `204` without a body.
 
-These endpoints require authentication. SuperAdmin can manage every user; operator admins can manage users within their operator except superAdmins. Agents and ordinary users can access, edit, and delete only their own account and cannot change role or operator membership. Admins cannot assign superAdmin or move users between operators. Only superAdmin can reassign operator membership. `operatorId: null` is allowed only when the resulting role is neither admin nor agent.
+These endpoints require authentication. SuperAdmin can manage every user; operator admins can manage users within their operator except superAdmins. Agents and clients can access, edit, and delete only their own account and cannot change role or operator membership. Role changes cannot bypass the creation hierarchy. Admins cannot assign superAdmin or move users between operators. Only superAdmin can reassign operator membership. `operatorId: null` is allowed only for superAdmins. Phone and operator-prefix requirements are checked again on edits.
 
-All responses exclude passwords and include `operatorId` (or `null`). A missing user returns `404`, invalid UUID/role returns `400`, forbidden operations return `403`, and duplicate email/phone on edit returns `409`.
+After logging in with their number and default password, a user can call `PATCH /api/users/<own-id>` with `{ "password": "123456" }` and their JWT to choose another six-digit password. This does not expire existing JWTs; transaction confirmation always checks the current password.
+
+All responses exclude passwords and include `operatorId` (or `null`). A missing user returns `404`, invalid UUID/role returns `400`, forbidden operations return `403`, and duplicate email/phone on edit returns `409`. Users with wallet profiles cannot have their role/operator changed or be deleted (`409`); closing or migrating a financial account will require a dedicated later workflow.
 
 ## Operators
 
@@ -79,19 +90,23 @@ Example creation body:
 }
 ```
 
-`specificNumbers` is a nonempty array of unique two-digit strings, preserving leading zeros. These are operator prefixes for the nine-digit national number, excluding `0` or the country calling code; user phone formats remain unrestricted. No automatic phone/operator assignment or phone-prefix matching is enforced yet.
+`specificNumbers` is a nonempty array of unique two-digit strings. They are matched against the first two digits of each non-superAdmin member's nine-digit national number. Both the API and database enforce the rule. Removing a prefix still used by existing users is rejected with `409`, so an operator edit cannot invalidate registered phone numbers.
+
+The user-provisioning migration normalizes existing DRC/local phone formats and preserves password hashes. It refuses to guess an operator, rewrite an unmatched prefix, or merge duplicate phone identities; invalid/unlinked existing users require a reviewed backfill first. Existing passwords are not silently reset: accounts still using older password formats need an authorized update to six digits. Only newly created users (including a newly seeded superAdmin) receive `000000`.
 
 Operator create/update DTOs accept only the optional `realInitialCash` and `electronicInitialBalance` amounts. Cash uses `cashInUsd`/`cashInCdf`; electronic balance uses `balanceInUsd`/`balanceInCdf`. Supply both currencies when supplying an object. Each group can be initialized independently, exactly once, including an explicit zero. An omitted initial group remains `null`; its actual amounts remain zero until initialization.
 
 The superAdmin may initialize amounts when creating the operator or later through an update. That operator's admin may initialize them through an update. Initialization copies the initial values into `realActualCash` or `electronicActualBalance`. Attempting to set an initial group again returns `409`, even with the same values. Initial values cannot be cleared or changed. Actual amounts are excluded from both DTOs and can be changed only through operations.
 
-Amounts are nonnegative, rounded to two decimals (half away from zero, for example `1.005` becomes `1.01`), and stored as PostgreSQL `numeric(14,2)`. JSON numbers may omit trailing zeros. Operator responses contain linked users without passwords and an empty `transactions` placeholder until the transactions module is implemented.
+Amounts are nonnegative, rounded to two decimals (half away from zero, for example `1.005` becomes `1.01`), and stored as PostgreSQL `numeric(14,2)`. JSON numbers may omit trailing zeros. Operator responses contain linked users without passwords. Transaction history is served separately through the permission-scoped transactions endpoints rather than an empty placeholder or an unrestricted embedded history.
 
 Run `npm run migration:run` before using this module. If existing admin/agent accounts predate operator membership, the new migration stops before changing the schema; provide a custom operator backfill for those accounts rather than silently assigning or deleting them.
 
 The money-adjustments migration preserves existing initial and actual amounts. Existing initial values, including zero, are treated as already initialized because the old schema did not distinguish an omitted value from explicit zero. Existing negative/invalid amounts must be corrected before the migration can run. New operators can defer initialization using the optional DTO fields.
 
 ## Operations: money adjustments
+
+Every new adjustment requires a nonblank `reason` (maximum 1000 characters). It is trimmed, saved, and included in the response and relevant dashboard activity. This applies to operator adjustments and agent funding/recalls. Historical adjustments may have `reason: null`; their original reason is not fabricated.
 
 Only superAdmin and operator admins can create or view adjustments. The actor is taken from the authenticated JWT; `userId`, `user`, and before/after amounts are not accepted in request bodies. Responses include the actor's user ID and public user fields without a password.
 
@@ -104,6 +119,7 @@ Example request:
 ```json
 {
   "operatorId": "<operator-uuid>",
+  "reason": "Opening till reconciliation",
   "target": "realActualCash",
   "adjustmentType": "positive",
   "adjustmentAmount": 100.125,
@@ -117,21 +133,115 @@ Each response contains `id`, `operatorId`, `userId`, `user`, `target`, `adjustme
 
 Balance updates and audit insertion run in one database transaction, locking the operator row so concurrent adjustments and initialization cannot overwrite each other. Arithmetic uses integer cents. History has no edit/delete endpoints; recorded operations prevent deletion of their operator or actor user (`409`) to preserve tracking.
 
-`src/operations/transactions/` is a placeholder module with no endpoints yet.
+### Agent funding and recalls
+
+The additional adjustment targets are `agentCashBalance` and `agentElectronicBalance`. They require `agentId`, which is the agent's user UUID. The agent must belong to the selected operator. Example:
+
+```json
+{
+  "agentId": "<agent-user-uuid>",
+  "reason": "Electronic float replenishment",
+  "target": "agentElectronicBalance",
+  "adjustmentType": "positive",
+  "adjustmentAmount": 100,
+  "currency": "USD"
+}
+```
+
+The operator admin can omit `operatorId`; superAdmin must supply it. A positive agent adjustment transfers the amount from the matching operator reserve into the agent wallet. A negative adjustment recalls funds into the operator reserve. Cash uses `realActualCash`; electronic money uses `electronicActualBalance`. Currency is unchanged. Both sides are updated in one transaction, with insufficient funds/overflow on either side rejecting the whole operation.
+
+`amountBeforeAdjustment`/`amountAfterAdjustment` describe the agent wallet. `reserveBeforeAdjustment`/`reserveAfterAdjustment` describe the matching operator reserve. Existing operator-only targets remain external adjustments and return `agentId` and reserve fields as `null`. Agent targets require initial operator amounts to have been set. These transfers do not generate fees.
+
+## Agent and operator-client profiles
+
+Agent and client wallets are stored in separate `agents` and `operator_clients` tables, linked one-to-one to users; no wallet balance fields are added to the users entity. An agent profile extends a role `agent` user with:
+
+```json
+{
+  "agentCashBalance": { "usdBalance": 0, "cdfBalance": 0 },
+  "agentElectronicBalance": { "usdBalance": 0, "cdfBalance": 0 }
+}
+```
+
+An operator-client profile extends a role `user` user with `userBalance: { "usdBalance": 0, "cdfBalance": 0 }`. `cdfBalance` is used consistently for the CDF field.
+
+The migration creates zero-balance profiles for existing eligible users. Database lifecycle triggers automatically create a profile when a user is created/linked with the relevant role and an operator. Continue provisioning users through `POST /api/users` under the existing admin/superAdmin permissions. Ordinary unlinked users, admins, and superAdmins do not receive these profiles.
+
+- `GET /api/agents` and `GET /api/agents/:userId`.
+- `GET /api/operator-clients` and `GET /api/operator-clients/:userId`.
+
+SuperAdmin can view all; admins can view profiles in their operator; an agent/client can view their own profile. Responses include public user fields and the profile's balances. There are no direct wallet edit endpoints. Agents are funded through reserve-transfer adjustments; clients start at zero and receive deposits/transfers.
+
+## Operator settings
+
+- `GET /api/operator-settings/:operatorId`: read settings as a member of the operator or superAdmin.
+- `PATCH /api/operator-settings/:operatorId`: update settings as that operator's admin or superAdmin.
+
+Settings are created automatically for every operator, with both `USD` and `CDF` enabled, zero fees, and no exchange rate configured. Cross-currency operations are rejected until a rate is configured. Example update:
+
+```json
+{
+  "allowedCurrencies": ["USD", "CDF"],
+  "exchangeRate": 2500,
+  "clientWithdrawFee": 1.5,
+  "clientToClientTransactionFee": 2
+}
+```
+
+`exchangeRate` means **1 USD = X CDF**, allows up to 8 decimal places, and is used by all agents. Fees are percentages, allow up to 4 decimal places, and range from 0 to 100. Deposits always have zero fees. Currency restrictions apply to both electronic and physical cash currencies in transactions.
+
+## Operations: transactions
+
+- `POST /api/operations/transactions`: perform a transaction atomically.
+- `GET /api/operations/transactions`: list visible history. Optional filters: `operatorId`, `transactionType`, `limit` (default 50, maximum 100), and `offset`.
+- `GET /api/operations/transactions/:id`: retrieve a visible transaction.
+
+Deposit example:
+
+```json
+{
+  "requestId": "<new-uuid-for-this-transaction>",
+  "password": "123456",
+  "sendingPersonId": "<agent-user-uuid>",
+  "receivingPersonId": "<client-user-uuid>",
+  "transactionType": "clientDeposit",
+  "transactionAmount": 10,
+  "transactionCurrency": "USD",
+  "cashCurrency": "CDF"
+}
+```
+
+All participants must belong to the same operator. `sendingPersonId` must match the authenticated user: an agent initiates a deposit, a client initiates withdrawal, and the sending client initiates a client-to-client transfer. Admins/superAdmins do not initiate transactions on another user's behalf. Participant UUIDs refer to users; their matching profiles are resolved internally.
+
+Every transaction request must include the initiating user's current six-digit `password` alongside their Bearer token. The password is checked against the stored bcrypt hash before any balance changes and before returning a retried transaction. Missing/invalid password fields return `400`; an incorrect six-digit password returns `401`. Confirmation passwords and their hashes are never stored in transaction records or included in responses. No transaction request fingerprint is computed or retained.
+
+`transactionAmount` is the electronic principal. `transactionCurrency` identifies the electronic currency and the currency of the fees. For deposits/withdrawals, optional `cashCurrency` defaults to the electronic currency. The cash principal is converted using the operator rate, excluding fees. Thus with a rate of 2500, a USD 10 deposit requires CDF 25000 physical cash. Clients cannot supply or override fees, rates, cash amounts, actor IDs, or before/after balances. Client-to-client transfers use only `transactionCurrency` and reject `cashCurrency`.
+
+| Type | Electronic movement | Physical cash | Fees |
+| --- | --- | --- | --- |
+| `clientDeposit` | Agent loses principal; client gains principal | Agent cash increases by converted principal | Zero |
+| `clientWithdraw` | Client loses principal + fees; agent gains principal + fees | Agent cash decreases by converted principal | Credited to agent electronic wallet |
+| `clientToClientTransaction` | Sender loses principal + fees; recipient gains principal | None | Credited to operator electronic reserve |
+
+Every transaction stores and returns `fees`, `feePercentage`, `feeCurrency`, and `feeRecipient: { type, id }` separately from principal, so commissions remain identifiable even when included in an electronic wallet balance. Deposit `feeRecipient` is `null`. The applied exchange rate and cash amount are saved with the transaction. Fees and converted cash are rounded to two decimal places using integer arithmetic; all affected balances must remain nonnegative and within the supported range. The operator electronic reserve must be initialized before collecting a nonzero transfer fee.
+
+Use a unique UUID `requestId` for each intended transaction. Retrying the same request with the same sender/key and a valid current password returns the original transaction without moving money again, even if settings have since changed. Saved monetary fields are compared directly; reusing a key with different monetary details returns `409`.
+
+The balance changes and transaction record commit or roll back together. Operator and participant rows are locked in a consistent order to prevent concurrent overspending. History has no edit/delete endpoints. SuperAdmin sees all transactions; admins see their own operator; clients/agents see only transactions they participate in. Full before/after wallet changes are available to managers; participants receive only their own wallet changes. Passwords are excluded from every response.
 
 ## SuperAdmin seed
 
-Run `npm run seed` after the migration. It creates `Super Admin` with email `superadmin@gmail.com`, phone `0999999999`, password `password123` (stored as a hash), and role `superAdmin`.
+Run `npm run seed` after the migration. It creates `Super Admin` with email `superadmin@gmail.com`, phone `999999999`, country prefix `+243`, default password `000000` (stored as a hash), and role `superAdmin`.
 
 The seed can be rerun without duplicating the account or resetting an existing password. If the supplied email or phone belongs to a conflicting account, it fails without changing that account.
 
 ### `POST /api/auth/login`
 
 ```json
-{ "identifier": "jane@example.com", "password": "a-long-password" }
+{ "identifier": "990512555", "password": "000000" }
 ```
 
-`identifier` accepts an email (case-insensitive) or the exact trimmed phone number. Returns `{ "accessToken": "<jwt>", "tokenType": "Bearer", "user": { ... } }`. The user object contains `id`, `name`, `email`, `phoneNumber`, `role`, `createdAt`, and `updatedAt`. Passwords and password hashes are never returned.
+`identifier` accepts the national number, local `0` format, matching international `+` format, or an email when one exists. Optional `countryNumberPrefix` defaults to `+243`; supply it to log in to another country's phone identity. Returns `{ "accessToken": "<jwt>", "tokenType": "Bearer", "user": { ... } }`. The user object includes optional `email` as `null` when absent, plus `phoneNumber`, `countryNumberPrefix`, role, operator membership, and timestamps. Passwords and password hashes are never returned.
 
 ### `GET /api/auth/me`
 
@@ -145,9 +255,88 @@ JWTs intentionally have no `exp` claim and never expire. Keep `JWT_SECRET` stabl
 
 - `npm run build` / `npm run start:prod`: compile and start `dist/main.js`.
 - `npm run typecheck` / `npm test`: TypeScript and HTTP authentication checks.
-- `npm run seed` / `npm run seed:prod`: create the initial superAdmin using TypeScript/compiled code.
+- `npm run seed` / `npm run seed:prod`: seed the superAdmin, Airtel/Orange operators, and their users using TypeScript/compiled code.
 - `npm run migration:run` / `npm run migration:revert`: apply/revert migrations.
 - `npm run migration:run:prod` / `npm run migration:revert:prod`: use compiled migrations.
 - `npm run migration:generate -- src/database/migrations/YourMigration`: generate against a running database. Register the generated class in `src/database/database-options.ts`.
 
-`src/auth/` contains login, JWT guards, and profile; `src/users/` contains user CRUD and membership permissions; `src/operators/` contains operator CRUD, set-once initialization, and response mapping; `src/operations/` contains money adjustments and the transactions placeholder; `src/common/utils/money.ts` handles rounding and cents; `src/config/` validates environment variables; `src/database/` contains shared configuration, the CLI data source, seeds, and migrations. `test/` contains HTTP integration tests using mocked repositories (no database required).
+`src/agents/` and `src/operator-clients/` contain independent user profiles and wallets. `src/operator-settings/` contains currency/rate/fee configuration. `src/operations/` contains money adjustments and transactions; `src/common/utils/money.ts` handles rounding, integer cents, fee calculation, and conversion.
+
+Run `npm run migration:run` to apply the new schema to your configured database. The wallet migration preserves all existing operator reserves and backfills profiles at zero. Its reversal refuses to discard nonzero wallets or transaction/agent-funding history.
+
+The focused PostgreSQL tests run migrations up/down and exercise four money-flow cases inside a randomly named `codex_wallet_test_*` schema, which is removed afterward. They do not migrate or clear the application's tables. Enable them explicitly in PowerShell:
+
+```powershell
+$env:RUN_DB_TESTS = 'true'
+npm test -- --runTestsByPath test/transactions.integration.spec.ts --testTimeout=30000
+```
+
+Other HTTP tests use mocked repositories and do not require a database.
+
+
+## Listing filters and read access
+
+Every collection accepts `from`, `to` (inclusive ISO timestamps), `limit` (default 50, maximum 100), and `offset` (default 0). Detail endpoints are filtered by their path UUID; `/auth/me` is always the authenticated user. Singleton operator settings are filtered by the operator UUID in their path.
+
+| Collection | Additional filters |
+| --- | --- |
+| `/api/users` | `operatorId`, `userId`, `role`, `search` (name, national phone, email) |
+| `/api/agents`, `/api/operator-clients` | `operatorId`, `userId`, `search` (name or phone) |
+| `/api/operators` | `operatorId`, `country`, `search` (operator name) |
+| `/api/operations/money-adjustments` | `operatorId`, `userId` (initiator), `agentId`, `target`, `adjustmentType`, `currency`, `search` (reason) |
+| `/api/operations/transactions` | `operatorId`, `transactionType`, `sendingPersonId`, `receivingPersonId`, `currency` |
+
+Filters narrow an authorized scope; they never replace it. SuperAdmins may read all. Admins read only their operator's users, profiles, operators, adjustments, and transactions. Agents and clients read only their own user/profile and transactions they participate in. They cannot read operator reserve/member endpoints or adjustment history. Their own funding summaries appear on the agent dashboard. Rates/fees for their own operator remain available through operator settings because they concern their transactions.
+
+Transactions expose only `id`, `name`, and `role` for a participant's counterparty, alongside their own full public user data. Other people's email, phone, and wallet changes are excluded. Manager views remain scoped to their operator. Personal transaction filters can select a counterparty only within transactions involving the viewer.
+
+## Dashboards
+
+All dashboard endpoints require a JWT and the matching role:
+
+- `GET /api/dashboards/super-admin`
+- `GET /api/dashboards/operator-admin`
+- `GET /api/dashboards/agents`
+- `GET /api/dashboards/clients`
+
+Shared filters are `from`, `to`, `currency` (`USD` or `CDF`), and `recentLimit` (default 10, maximum 50). The default activity period is the last 30 days; ranges cannot exceed 366 days. SuperAdmins can additionally select `operatorId`; other roles may only specify their own operator. Personal identity is always derived from the JWT. Querying a different role's dashboard returns `403`.
+
+Every dashboard returns `generatedAt`, the enforced `scope`, an explicit activity `period`, and `activity` containing:
+
+- Transaction and adjustment counts for the period.
+- Transaction counts, principal amounts, fees, sender fees paid, agent commissions, and operator commissions grouped by type and currency.
+- Adjustment counts and amounts grouped by target, direction, and currency.
+- Daily transaction/adjustment traffic in UTC, with entries for days having activity.
+- Current-week transaction, adjustment, and total operation counts, from Monday 00:00 UTC through now, independently of the selected period.
+- A bounded combined list of recent transactions/adjustments, including type, amount, currency, fees, reason (where applicable), and timestamp. IDs link to the permission-scoped detail endpoints.
+
+Role-specific data:
+
+| Dashboard | Additional information |
+| --- | --- |
+| SuperAdmin | Operator count, user totals by role, every selected operator's initial/current cash and electronic reserves, member counts by role, and aggregate agent/client wallet balances per operator |
+| Operator admin | The same management metrics, restricted to their own operator |
+| Agent | Their cash/electronic wallets, clients they created (lifetime and selected period), their transactions, fees earned, and funding/recall activity |
+| Client | Their wallet, deposit/withdrawal/client-transfer activity, fees paid as sender, and their recent transactions |
+
+Balances/member counts are current snapshots; the date/currency filters apply to activity. USD and CDF are always separate, never added together. Initial unset balances remain null. Each response is read in a repeatable-read transaction so balances and metrics form a consistent snapshot.
+
+User creation now records the authenticated creator server-side. Historical `createdById` and adjustment reasons remain null when unknown. Agent `clientsCreated` counts only attributed clients and explicitly marks legacy attribution as incomplete. The new migration adds these fields without changing existing money amounts.
+
+
+## Airtel and Orange seeds
+
+`npm run seed` (or `npm run seed:prod` after building) now seeds the superAdmin, both DRC operators, and these accounts. Run migrations first. All new accounts use country prefix `+243`, optional email `null`, and default password `000000` stored as a bcrypt hash.
+
+| Operator | Admins | Agents | Clients |
+| --- | --- | --- | --- |
+| Airtel | `990000001`, `990000002` | `990000003`, `990000004` | `990000005`, `990000006` |
+| Orange | `850000001`, `850000002` | `850000003`, `850000004` | `850000005`, `850000006` |
+
+Each operator starts with **CDF 1,000,000 and USD 100,000 in cash**, and **CDF 1,000,000 and USD 100,000 electronically**. Actual balances initially match initial balances. Agents and clients start at zero; the seed does not perform adjustments or agent funding.
+
+Airtel prefixes are `97`, `98`, `99` ([ARPTC 97/99 allocation](https://www.arptc-solution.cd/license_list/decdocview/18), [ARPTC 98 allocation](https://www.arptc-solution.cd/license_list/decdocview/169)). Orange prefixes are `80`, `84`, `85`, `89` ([Orange documentation](https://www.orange.cd/fr/orange-money/achats-unites.html)). These are stored without the local `0`.
+
+The seed follows creation attribution: superAdmin creates the admins, the first admin creates the agents, and each agent creates one client. Settings and wallet profiles are provisioned by the existing lifecycle triggers.
+
+Seeding is transactional and safe to rerun: it reuses a uniquely matching DRC operator name, preserves existing passwords and actual balances, and does not duplicate matching phone identities. Existing unused initial groups can be initialized; different already-set initial amounts or conflicting account identities cause a rollback instead of being overwritten. Existing additional prefixes are retained.

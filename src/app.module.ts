@@ -1,3 +1,4 @@
+import { DashboardsModule } from './dashboards/dashboards.module';
 import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
@@ -7,6 +8,9 @@ import { UsersModule } from './users/users.module';
 import { AuthModule } from './auth/auth.module';
 import { OperatorsModule } from './operators/operators.module';
 import { OperationsModule } from './operations/operations.module';
+import { AgentsModule } from './agents/agents.module';
+import { OperatorClientsModule } from './operator-clients/operator-clients.module';
+import { OperatorSettingsModule } from './operator-settings/operator-settings.module';
 
 @Module({
   imports: [
@@ -26,6 +30,10 @@ import { OperationsModule } from './operations/operations.module';
     AuthModule,
     OperatorsModule,
     OperationsModule,
+    DashboardsModule,
+    AgentsModule,
+    OperatorClientsModule,
+    OperatorSettingsModule,
   ],
 })
 export class AppModule {}

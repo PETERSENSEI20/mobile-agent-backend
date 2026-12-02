@@ -1,3 +1,5 @@
+import { pageFilters } from '../../common/database/list-filters';
+import { ListMoneyAdjustmentsDto } from './dto/list-money-adjustments.dto';
 import {
   BadRequestException,
   ConflictException,
@@ -9,7 +11,8 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { randomUUID } from 'node:crypto';
 import { Repository } from 'typeorm';
 
-import { fromCents, MONEY_LIMIT, roundMoney, toCents } from '../../common/utils/money';
+import { changeAmount, roundMoney, toCents } from '../../common/utils/money';
+import { Agent } from '../../agents/entities/agent.entity';
 import { Operator } from '../../operators/entities/operator.entity';
 import { toUserResponse } from '../../users/dto/user-response.dto';
 import { User } from '../../users/entities/user.entity';
@@ -31,6 +34,17 @@ const actualFields = {
   },
 } as const;
 
+const agentFields = {
+  [AdjustmentTarget.AgentCashBalance]: {
+    [Currency.USD]: 'cashUsd',
+    [Currency.CDF]: 'cashCdf',
+  },
+  [AdjustmentTarget.AgentElectronicBalance]: {
+    [Currency.USD]: 'electronicUsd',
+    [Currency.CDF]: 'electronicCdf',
+  },
+} as const;
+
 @Injectable()
 export class MoneyAdjustmentsService {
   constructor(
@@ -40,6 +54,12 @@ export class MoneyAdjustmentsService {
 
   async create(dto: CreateMoneyAdjustmentDto, actor: User) {
     const operatorId = this.resolveOperator(actor, dto.operatorId);
+    const isAgentTarget = dto.target === AdjustmentTarget.AgentCashBalance
+      || dto.target === AdjustmentTarget.AgentElectronicBalance;
+
+    if (isAgentTarget !== (dto.agentId !== undefined)) {
+      throw new BadRequestException('Specify agentId exactly when adjusting an agent balance');
+    }
 
     if (!operatorId) {
       throw new BadRequestException('SuperAdmin must specify operatorId');
@@ -63,7 +83,8 @@ export class MoneyAdjustmentsService {
         throw new NotFoundException('Operator not found');
       }
 
-      const isCash = dto.target === AdjustmentTarget.RealActualCash;
+      const isCash = dto.target === AdjustmentTarget.RealActualCash
+        || dto.target === AdjustmentTarget.AgentCashBalance;
       const initial = isCash
         ? operator.realInitialCashInUsd
         : operator.electronicInitialBalanceInUsd;
@@ -72,33 +93,71 @@ export class MoneyAdjustmentsService {
         throw new ConflictException('Set the initial amount before making adjustments');
       }
 
-      const field = actualFields[dto.target][dto.currency];
-      const before = operator[field];
+      const reserveTarget = isCash ? AdjustmentTarget.RealActualCash : AdjustmentTarget.ElectronicActualBalance;
+      const field = actualFields[reserveTarget][dto.currency];
       const delta = dto.adjustmentType === AdjustmentType.Positive
         ? toCents(amount)
         : -toCents(amount);
-      const after = toCents(before) + delta;
 
-      if (after < 0n) {
-        throw new BadRequestException('Adjustment would take the amount below zero');
+      let before = operator[field];
+      let after: number;
+      let reserveBefore: number | null = null;
+      let reserveAfter: number | null = null;
+
+      if (isAgentTarget) {
+        const agentUser = await manager.getRepository(User).findOne({
+          where: { id: dto.agentId },
+          lock: { mode: 'pessimistic_write' },
+        });
+
+        if (!agentUser || agentUser.role !== UserRole.Agent || agentUser.operatorId !== operatorId) {
+          throw new BadRequestException('Agent must belong to this operator');
+        }
+
+        const agents = manager.getRepository(Agent);
+        const agent = await agents.findOne({
+          where: { userId: dto.agentId!, operatorId },
+          lock: { mode: 'pessimistic_write' },
+        });
+
+        if (!agent) {
+          throw new NotFoundException('Agent profile not found');
+        }
+
+        const agentTarget = isCash
+          ? AdjustmentTarget.AgentCashBalance
+          : AdjustmentTarget.AgentElectronicBalance;
+        const agentField = agentFields[agentTarget][dto.currency];
+
+        before = agent[agentField];
+        after = changeAmount(before, delta);
+        reserveBefore = operator[field];
+        reserveAfter = changeAmount(reserveBefore, -delta);
+
+        agent[agentField] = after;
+
+        await operators.update(operatorId, { [field]: reserveAfter });
+        await agents.save(agent);
+      } else {
+        after = changeAmount(before, delta);
+
+        await operators.update(operatorId, { [field]: after });
       }
-
-      if (after > toCents(MONEY_LIMIT)) {
-        throw new BadRequestException('Adjustment would exceed the supported amount');
-      }
-
-      await operators.update(operatorId, { [field]: fromCents(after) });
 
       const adjustment = adjustments.create({
         id: randomUUID(),
         operatorId,
         userId: actor.id,
+        reason: dto.reason.trim(),
+        agentId: dto.agentId ?? null,
         target: dto.target,
         adjustmentType: dto.adjustmentType,
         adjustmentAmount: amount,
         currency: dto.currency,
         amountBeforeAdjustment: before,
-        amountAfterAdjustment: fromCents(after),
+        amountAfterAdjustment: after,
+        reserveBeforeAdjustment: reserveBefore,
+        reserveAfterAdjustment: reserveAfter,
       });
 
       const saved = await adjustments.save(adjustment);
@@ -108,15 +167,19 @@ export class MoneyAdjustmentsService {
     });
   }
 
-  async findAll(actor: User, requestedOperatorId?: string) {
-    const operatorId = this.resolveOperator(actor, requestedOperatorId);
-    const adjustments = await this.adjustments.find({
-      where: operatorId ? { operatorId } : {},
-      relations: { user: true },
-      order: { createdAt: 'DESC', id: 'ASC' },
-    });
+  async findAll(actor: User, filters: ListMoneyAdjustmentsDto) {
+    const operatorId = this.resolveOperator(actor, filters.operatorId);
+    const query = this.adjustments.createQueryBuilder('adjustment').leftJoinAndSelect('adjustment.user', 'user');
 
-    return adjustments.map((adjustment) => this.toResponse(adjustment));
+    if (operatorId) query.andWhere('adjustment.operatorId = :operatorId', { operatorId });
+    if (filters.agentId) query.andWhere('adjustment.agentId = :agentId', { agentId: filters.agentId });
+    if (filters.userId) query.andWhere('adjustment.userId = :userId', { userId: filters.userId });
+    if (filters.target) query.andWhere('adjustment.target = :target', { target: filters.target });
+    if (filters.adjustmentType) query.andWhere('adjustment.adjustmentType = :type', { type: filters.adjustmentType });
+    if (filters.currency) query.andWhere('adjustment.currency = :currency', { currency: filters.currency });
+    if (filters.search) query.andWhere('adjustment.reason ILIKE :search', { search: `%${filters.search}%` });
+
+    return (await pageFilters(query, 'adjustment', filters).getMany()).map((adjustment) => this.toResponse(adjustment));
   }
 
   async findOne(id: string, actor: User) {
@@ -161,6 +224,8 @@ export class MoneyAdjustmentsService {
       id: adjustment.id,
       operatorId: adjustment.operatorId,
       userId: adjustment.userId,
+      reason: adjustment.reason,
+      agentId: adjustment.agentId ?? null,
       user: toUserResponse(adjustment.user),
       target: adjustment.target,
       adjustmentType: adjustment.adjustmentType,
@@ -168,6 +233,8 @@ export class MoneyAdjustmentsService {
       currency: adjustment.currency,
       amountBeforeAdjustment: adjustment.amountBeforeAdjustment,
       amountAfterAdjustment: adjustment.amountAfterAdjustment,
+      reserveBeforeAdjustment: adjustment.reserveBeforeAdjustment ?? null,
+      reserveAfterAdjustment: adjustment.reserveAfterAdjustment ?? null,
       createdAt: adjustment.createdAt,
     };
   }
