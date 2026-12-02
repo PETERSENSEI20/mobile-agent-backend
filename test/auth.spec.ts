@@ -9,6 +9,7 @@ import { QueryFailedError } from 'typeorm';
 import { AuthModule } from '../src/auth/auth.module';
 import { UsersModule } from '../src/users/users.module';
 import { User } from '../src/users/entities/user.entity';
+import { Operator } from '../src/operators/entities/operator.entity';
 import { configureApp } from '../src/setup';
 
 describe('Users and authentication HTTP', () => {
@@ -36,7 +37,8 @@ describe('Users and authentication HTTP', () => {
         ConfigModule.forRoot({ isGlobal: true, ignoreEnvFile: true, load: [() => ({ JWT_SECRET: 'test-secret-with-at-least-32-characters' })] }),
         UsersModule, AuthModule,
       ],
-    }).overrideProvider(getRepositoryToken(User)).useValue(repository).compile();
+    }).overrideProvider(getRepositoryToken(User)).useValue(repository)
+      .overrideProvider(getRepositoryToken(Operator)).useValue({ existsBy: jest.fn().mockResolvedValue(true) }).compile();
     app = module.createNestApplication();
     configureApp(app);
     await app.init();
@@ -107,7 +109,8 @@ describe('Users and authentication HTTP', () => {
 
   it('rejects invalid bodies, role escalation, and oversized UTF-8 passwords', async () => {
     const user = { name: 'Jane', email: 'jane@example.com', phoneNumber: 'phone', password: 'test-password' };
-    for (const body of [{ ...user, role: 'superAdmin' }, { ...user, email: 'invalid' }, { ...user, phoneNumber: ' ' }, { ...user, password: 'short' }, { ...user, password: '😀'.repeat(20) }]) {
+    await request(app.getHttpServer()).post('/api/users').send({ ...user, role: 'superAdmin' }).expect(403);
+    for (const body of [{ ...user, email: 'invalid' }, { ...user, phoneNumber: ' ' }, { ...user, password: 'short' }, { ...user, password: '😀'.repeat(20) }]) {
       await request(app.getHttpServer()).post('/api/users').send(body).expect(400);
     }
     await request(app.getHttpServer()).post('/api/auth/login').send({ password: 'test-password' }).expect(400);
@@ -134,7 +137,7 @@ describe('Users and authentication HTTP', () => {
     await request(app.getHttpServer()).get('/api/users').expect(401);
     const list = await request(app.getHttpServer()).get('/api/users?role=user')
       .set('Authorization', authorization).expect(200);
-    expect(repository.find).toHaveBeenCalledWith(expect.objectContaining({ where: { role: 'user' } }));
+    expect(repository.find).toHaveBeenCalledWith(expect.objectContaining({ where: { role: 'user', id: saved.id } }));
     expect(list.body[0]).not.toHaveProperty('password');
     await request(app.getHttpServer()).get('/api/users?role=invalid').set('Authorization', authorization).expect(400);
     const detail = await request(app.getHttpServer()).get(`/api/users/${saved.id}`)
@@ -145,8 +148,8 @@ describe('Users and authentication HTTP', () => {
       return { affected: 1 };
     });
     const edited = await request(app.getHttpServer()).patch(`/api/users/${saved.id}`)
-      .set('Authorization', authorization).send({ name: 'Updated', role: 'agent', password: 'new-password' }).expect(200);
-    expect(edited.body).toMatchObject({ name: 'Updated', role: 'agent' });
+      .set('Authorization', authorization).send({ name: 'Updated', password: 'new-password' }).expect(200);
+    expect(edited.body).toMatchObject({ name: 'Updated', role: 'user' });
     expect(edited.body).not.toHaveProperty('password');
     expect(await compare('new-password', saved.password)).toBe(true);
     repository.delete.mockResolvedValueOnce({ affected: 1 }).mockResolvedValueOnce({ affected: 0 });

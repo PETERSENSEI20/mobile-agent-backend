@@ -5,6 +5,8 @@ import { validateEnvironment } from './config/environment';
 import { databaseOptions } from './database/database-options';
 import { UsersModule } from './users/users.module';
 import { AuthModule } from './auth/auth.module';
+import { OperatorsModule } from './operators/operators.module';
+import { OperationsModule } from './operations/operations.module';
 
 @Module({
   imports: [
@@ -22,6 +24,8 @@ import { AuthModule } from './auth/auth.module';
     }),
     UsersModule,
     AuthModule,
+    OperatorsModule,
+    OperationsModule,
   ],
 })
 export class AppModule {}

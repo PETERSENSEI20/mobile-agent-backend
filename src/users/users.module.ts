@@ -5,11 +5,13 @@ import { UsersController } from './users.controller';
 import { UsersService } from './users.service';
 import { AuthJwtModule } from '../auth/auth-jwt.module';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { OptionalJwtAuthGuard } from '../auth/optional-jwt-auth.guard';
+import { Operator } from '../operators/entities/operator.entity';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([User]), AuthJwtModule],
+  imports: [TypeOrmModule.forFeature([User, Operator]), AuthJwtModule],
   controllers: [UsersController],
-  providers: [UsersService, JwtAuthGuard],
+  providers: [UsersService, JwtAuthGuard, OptionalJwtAuthGuard],
   exports: [UsersService, JwtAuthGuard],
 })
 export class UsersModule {}
