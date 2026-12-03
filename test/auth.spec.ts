@@ -153,7 +153,8 @@ describe('Users and authentication HTTP', () => {
       .set('Authorization', authorization).expect(200);
     expect(detail.body.id).toBe(saved.id);
     repository.update.mockImplementationOnce(async (_id, changes) => {
-      Object.assign(saved, changes);
+      // TypeORM ignores undefined fields rather than clearing existing values.
+      Object.assign(saved, Object.fromEntries(Object.entries(changes).filter(([, value]) => value !== undefined)));
       return { affected: 1 };
     });
     const edited = await request(app.getHttpServer()).patch(`/api/users/${saved.id}`)

@@ -28,6 +28,7 @@ export function validateEnvironment(env: Record<string, unknown>) {
     ...validateDatabaseEnvironment(env),
     PORT: parsePort(env.PORT ?? 3000, 'PORT'),
     JWT_SECRET: secret,
+    CORS_ORIGINS: env.CORS_ORIGINS ?? (env.NODE_ENV === 'production' ? '' : 'http://localhost:8080'),
   };
 }
 

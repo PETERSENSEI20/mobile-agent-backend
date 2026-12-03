@@ -11,6 +11,16 @@ NestJS 11, TypeORM, PostgreSQL, and JWT authentication. Requires Node.js 22.12+ 
 5. Run `npm run seed` to create the initial superAdmin.
 6. Run `npm run start:dev`. The API defaults to `http://localhost:3000/api`.
 
+Keep this terminal running and start the Flutter frontend in another terminal from `agentMobileMoney`:
+
+```sh
+flutter run -d chrome --web-hostname localhost --web-port 8080 --dart-define=API_BASE_URL=http://localhost:3000/api
+```
+
+Development CORS allows `http://localhost:8080` by default, including authenticated requests and DELETE. Set `CORS_ORIGINS` to a comma-separated list to change allowed origins. Production has no allowed cross-origin origins unless configured explicitly.
+
+The initial super admin login is `superadmin@gmail.com` or `999999999`, country prefix `+243`, password `000000`. Seeding preserves existing passwords; rerunning it does not restore the default password.
+
 `DB_SSL=true` enables certificate-verified TLS. Schema synchronization and automatic migrations are disabled; apply migrations explicitly before application startup.
 
 ## API

@@ -17,4 +17,9 @@ describe('environment validation', () => {
   it('allows migrations without an application JWT secret', () => {
     expect(validateDatabaseEnvironment({ ...env, JWT_SECRET: undefined })).toMatchObject({ DB_DATABASE: 'mobile_agent' });
   });
+  it('allows the local frontend in development and requires explicit production origins', () => {
+    expect(validateEnvironment(env).CORS_ORIGINS).toBe('http://localhost:8080');
+    expect(validateEnvironment({ ...env, NODE_ENV: 'production' }).CORS_ORIGINS).toBe('');
+    expect(validateEnvironment({ ...env, CORS_ORIGINS: 'https://example.com' }).CORS_ORIGINS).toBe('https://example.com');
+  });
 });
