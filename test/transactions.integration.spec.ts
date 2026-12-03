@@ -609,7 +609,7 @@ describeDatabase('Wallet flows against isolated PostgreSQL schema', () => {
         .set('Authorization', await authorization(admin)).expect(403);
     }
 
-    for (const person of [agent, firstClient]) {
+    for (const person of [firstClient]) {
       await request(app.getHttpServer()).get(`/api/users?userId=${secondClient.id}`)
         .set('Authorization', await authorization(person)).expect(403);
       await request(app.getHttpServer()).get(`/api/users/${secondClient.id}`)
@@ -730,6 +730,81 @@ describeDatabase('Wallet flows against isolated PostgreSQL schema', () => {
 
     const [stored] = await database.query('SELECT password FROM users WHERE id = $1', [seededAgent.userId]);
     expect(stored.password).toBe(changedHash);
+  });
+
+  it('lets agents discover all clients in their operator without exposing balances or granting write access', async () => {
+    const authorizationHeader = await authorization(agent);
+    const list = await request(app.getHttpServer()).get('/api/operator-clients')
+      .set('Authorization', authorizationHeader).expect(200);
+
+    expect(list.body.map((row: { id: string }) => row.id).sort()).toEqual([firstClient.id, secondClient.id].sort());
+
+    const selected = await request(app.getHttpServer()).get(`/api/operator-clients?userId=${firstClient.id}&search=${firstClient.phoneNumber}&limit=1`)
+      .set('Authorization', authorizationHeader).expect(200);
+
+    expect(selected.body).toHaveLength(1);
+    expect(selected.body[0].id).toBe(firstClient.id);
+    expect(selected.body[0]).not.toHaveProperty('userBalance');
+    expect(selected.body[0]).not.toHaveProperty('password');
+
+    for (const person of [firstClient, secondClient]) {
+      for (const path of ['/api/operator-clients', '/api/users']) {
+        const response = await request(app.getHttpServer()).get(`${path}/${person.id}`)
+          .set('Authorization', authorizationHeader).expect(200);
+
+        expect(response.body.id).toBe(person.id);
+        expect(response.body).not.toHaveProperty('userBalance');
+        expect(response.body).not.toHaveProperty('password');
+      }
+    }
+
+    const userList = await request(app.getHttpServer()).get('/api/users?role=user')
+      .set('Authorization', authorizationHeader).expect(200);
+
+    expect(userList.body.map((row: { id: string }) => row.id).sort()).toEqual([firstClient.id, secondClient.id].sort());
+
+    await request(app.getHttpServer()).patch(`/api/users/${firstClient.id}`)
+      .set('Authorization', authorizationHeader).send({ password: '654321' }).expect(403);
+    await request(app.getHttpServer()).delete(`/api/users/${firstClient.id}`)
+      .set('Authorization', authorizationHeader).expect(403);
+
+    expect((await fund('agentElectronicBalance', 10)).status).toBe(201);
+    expect((await transact(agent, firstClient, 'clientDeposit', 1)).status).toBe(201);
+
+    const own = await request(app.getHttpServer()).get(`/api/operator-clients/${firstClient.id}`)
+      .set('Authorization', await authorization(firstClient)).expect(200);
+
+    expect(own.body.userBalance.usdBalance).toBe(1);
+  });
+
+  it('keeps agent client discovery isolated from other operators, staff, and client-to-client reads', async () => {
+    const otherOperator = await app.get(OperatorsService).create({ name: 'Foreign lookup operator', country: 'DRC', specificNumbers: ['85'] }, superAdmin);
+    const otherClient = await addUser(UserRole.User, otherOperator.id);
+    const otherAgent = await addUser(UserRole.Agent, operatorId);
+    const header = await authorization(agent);
+
+    for (const path of ['/api/operator-clients', '/api/users']) {
+      await request(app.getHttpServer()).get(`${path}?operatorId=${otherOperator.id}`)
+        .set('Authorization', header).expect(403);
+      await request(app.getHttpServer()).get(`${path}/${otherClient.id}`)
+        .set('Authorization', header).expect(403);
+      await request(app.getHttpServer()).get(`${path}?userId=${otherClient.id}`)
+        .set('Authorization', header).expect(200).expect(({ body }) => expect(body).toEqual([]));
+    }
+
+    for (const person of [admin, otherAgent]) {
+      await request(app.getHttpServer()).get(`/api/users/${person.id}`)
+        .set('Authorization', header).expect(403);
+      await request(app.getHttpServer()).get(`/api/users?userId=${person.id}`)
+        .set('Authorization', header).expect(200).expect(({ body }) => expect(body).toEqual([]));
+    }
+
+    await request(app.getHttpServer()).get(`/api/agents/${otherAgent.id}`)
+      .set('Authorization', header).expect(403);
+    await request(app.getHttpServer()).get(`/api/operator-clients/${secondClient.id}`)
+      .set('Authorization', await authorization(firstClient)).expect(403);
+    await request(app.getHttpServer()).get(`/api/users/${secondClient.id}`)
+      .set('Authorization', await authorization(firstClient)).expect(403);
   });
 
 });

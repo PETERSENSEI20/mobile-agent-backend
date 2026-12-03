@@ -95,13 +95,25 @@ export class UsersService {
 
   async findAll(filters: ListUsersDto, actor: User) {
     operatorFilter(actor, filters.operatorId);
-    userFilter(actor, filters.userId);
+    if (actor.role !== UserRole.Agent) {
+      userFilter(actor, filters.userId);
+    }
 
     const query = this.users.createQueryBuilder('user');
 
     if (actor.role === UserRole.Admin) {
       if (!actor.operatorId) throw new ForbiddenException();
       query.andWhere('user.operatorId = :scope', { scope: actor.operatorId });
+    } else if (actor.role === UserRole.Agent) {
+      if (!actor.operatorId) {
+        throw new ForbiddenException('An operator membership is required');
+      }
+
+      query.andWhere('(user.id = :self OR (user.role = :clientRole AND user.operatorId = :agentOperator))', {
+        self: actor.id,
+        clientRole: UserRole.User,
+        agentOperator: actor.operatorId,
+      });
     } else if (actor.role !== UserRole.SuperAdmin) {
       query.andWhere('user.id = :self', { self: actor.id });
     }
@@ -119,7 +131,14 @@ export class UsersService {
   async findOne(id: string, actor: User) {
     const user = await this.findById(id);
     if (!user) throw new NotFoundException('User not found');
-    this.assertCanAccess(actor, user);
+    const isOperatorClient = actor.role === UserRole.Agent
+      && user.role === UserRole.User
+      && Boolean(actor.operatorId)
+      && user.operatorId === actor.operatorId;
+
+    if (!isOperatorClient) {
+      this.assertCanAccess(actor, user);
+    }
     return toUserResponse(user);
   }
 

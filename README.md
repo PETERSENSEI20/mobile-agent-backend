@@ -72,7 +72,7 @@ Creation permissions:
 - `PATCH /api/users/:id`: edit allowed supplied fields such as `name`, optional `email`, `phoneNumber`, `countryNumberPrefix`, or six-digit `password`. Password changes are hashed; omitted fields remain unchanged. `email: null` clears an email.
 - `DELETE /api/users/:id`: delete a user, returning `204` without a body.
 
-These endpoints require authentication. SuperAdmin can manage every user; operator admins can manage users within their operator except superAdmins. Agents and clients can access, edit, and delete only their own account and cannot change role or operator membership. Role changes cannot bypass the creation hierarchy. Admins cannot assign superAdmin or move users between operators. Only superAdmin can reassign operator membership. `operatorId: null` is allowed only for superAdmins. Phone and operator-prefix requirements are checked again on edits.
+These endpoints require authentication. SuperAdmin can manage every user; operator admins can manage users within their operator except superAdmins. Agents and clients can edit and delete only their own account; agents can additionally read client identities in their operator. They cannot change role or operator membership. Role changes cannot bypass the creation hierarchy. Admins cannot assign superAdmin or move users between operators. Only superAdmin can reassign operator membership. `operatorId: null` is allowed only for superAdmins. Phone and operator-prefix requirements are checked again on edits.
 
 After logging in with their number and default password, a user can call `PATCH /api/users/<own-id>` with `{ "password": "123456" }` and their JWT to choose another six-digit password. This does not expire existing JWTs; transaction confirmation always checks the current password.
 
@@ -180,7 +180,7 @@ The migration creates zero-balance profiles for existing eligible users. Databas
 - `GET /api/agents` and `GET /api/agents/:userId`.
 - `GET /api/operator-clients` and `GET /api/operator-clients/:userId`.
 
-SuperAdmin can view all; admins can view profiles in their operator; an agent/client can view their own profile. Responses include public user fields and the profile's balances. There are no direct wallet edit endpoints. Agents are funded through reserve-transfer adjustments; clients start at zero and receive deposits/transfers.
+SuperAdmin can view all; admins can view profiles in their operator; agents can view their own agent profile and public client details within their operator; clients can view only their own profile. Responses include public user fields; balances are included only for the profile owner and authorized managers. There are no direct wallet edit endpoints. Agents are funded through reserve-transfer adjustments; clients start at zero and receive deposits/transfers.
 
 ## Operator settings
 
@@ -296,7 +296,7 @@ Every collection accepts `from`, `to` (inclusive ISO timestamps), `limit` (defau
 | `/api/operations/money-adjustments` | `operatorId`, `userId` (initiator), `agentId`, `target`, `adjustmentType`, `currency`, `search` (reason) |
 | `/api/operations/transactions` | `operatorId`, `transactionType`, `sendingPersonId`, `receivingPersonId`, `currency` |
 
-Filters narrow an authorized scope; they never replace it. SuperAdmins may read all. Admins read only their operator's users, profiles, operators, adjustments, and transactions. Agents and clients read only their own user/profile and transactions they participate in. They cannot read operator reserve/member endpoints or adjustment history. Their own funding summaries appear on the agent dashboard. Rates/fees for their own operator remain available through operator settings because they concern their transactions.
+Filters narrow an authorized scope; they never replace it. SuperAdmins may read all. Admins read only their operator's users, profiles, operators, adjustments, and transactions. Agents read their own profile plus public client details in their operator; clients read only their own profile. Both read only transactions they participate in. They cannot read operator reserve/member endpoints or adjustment history. Their own funding summaries appear on the agent dashboard. Rates/fees for their own operator remain available through operator settings because they concern their transactions.
 
 Transactions expose only `id`, `name`, and `role` for a participant's counterparty, alongside their own full public user data. Other people's email, phone, and wallet changes are excluded. Manager views remain scoped to their operator. Personal transaction filters can select a counterparty only within transactions involving the viewer.
 
@@ -350,3 +350,10 @@ Airtel prefixes are `97`, `98`, `99` ([ARPTC 97/99 allocation](https://www.arptc
 The seed follows creation attribution: superAdmin creates the admins, the first admin creates the agents, and each agent creates one client. Settings and wallet profiles are provisioned by the existing lifecycle triggers.
 
 Seeding is transactional and safe to rerun: it reuses a uniquely matching DRC operator name, preserves existing passwords and actual balances, and does not duplicate matching phone identities. Existing unused initial groups can be initialized; different already-set initial amounts or conflicting account identities cause a rollback instead of being overwritten. Existing additional prefixes are retained.
+
+
+### Agent client lookup
+
+Agents can list/search all clients in their own operator through `GET /api/operator-clients` or `GET /api/users?role=user`, including clients created by another agent. Existing name/phone search, user/operator filters, dates, and pagination remain available. They can retrieve a client by UUID through either detail endpoint.
+
+These reads expose public client identity/contact fields, never passwords or client wallet balances. Agents still cannot read other staff accounts or other operators' clients, nor edit/delete client accounts. Clients remain restricted to their own profile and balance. Their own agent profile and permitted transaction access remain unchanged.
