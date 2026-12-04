@@ -19,6 +19,8 @@ export function validateDatabaseEnvironment(env: Record<string, unknown>) {
 }
 
 export function validateEnvironment(env: Record<string, unknown>) {
+  const corsOrigins = env.CORS_ORIGINS ?? (env.NODE_ENV === 'production' ? '' : 'http://localhost:8080,http://127.0.0.1:8080,http://testpc.local:8080');
+  if (typeof corsOrigins !== 'string') throw new Error('CORS_ORIGINS must be a comma-separated string');
   const secret = env.JWT_SECRET;
   if (typeof secret !== 'string' || secret.length < 8 || secret.startsWith('replace-this')) {
     throw new Error('JWT_SECRET must be at least 8 characters');
@@ -28,7 +30,8 @@ export function validateEnvironment(env: Record<string, unknown>) {
     ...validateDatabaseEnvironment(env),
     PORT: parsePort(env.PORT ?? 3000, 'PORT'),
     JWT_SECRET: secret,
-    CORS_ORIGINS: env.CORS_ORIGINS ?? (env.NODE_ENV === 'production' ? '' : 'http://localhost:8080'),
+    CORS_ORIGINS: corsOrigins,
+    CORS_ALLOW_LOCAL_DEFAULTS: env.NODE_ENV !== 'production' && env.CORS_ORIGINS === undefined,
   };
 }
 

@@ -14,10 +14,10 @@ NestJS 11, TypeORM, PostgreSQL, and JWT authentication. Requires Node.js 22.12+ 
 Keep this terminal running and start the Flutter frontend in another terminal from `agentMobileMoney`:
 
 ```sh
-flutter run -d chrome --web-hostname localhost --web-port 8080 --dart-define=API_BASE_URL=http://localhost:3000/api
+flutter run -d chrome --web-hostname localhost --web-port 8080
 ```
 
-Development CORS allows `http://localhost:8080` by default, including authenticated requests and DELETE. Set `CORS_ORIGINS` to a comma-separated list to change allowed origins. Production has no allowed cross-origin origins unless configured explicitly.
+Development CORS allows `http://localhost:8080`, `http://127.0.0.1:8080`, and `http://testpc.local:8080` by default, including authenticated requests and DELETE. Set `CORS_ORIGINS` to a comma-separated list to change allowed origins. Production has no allowed cross-origin origins unless configured explicitly.
 
 The initial super admin login is `superadmin@gmail.com` or `999999999`, country prefix `+243`, password `000000`. Seeding preserves existing passwords; rerunning it does not restore the default password.
 
@@ -230,10 +230,10 @@ Every transaction request must include the initiating user's current six-digit `
 | Type | Electronic movement | Physical cash | Fees |
 | --- | --- | --- | --- |
 | `clientDeposit` | Agent loses principal; client gains principal | Agent cash increases by converted principal | Zero |
-| `clientWithdraw` | Client loses principal + fees; agent gains principal + fees | Agent cash decreases by converted principal | Credited to agent electronic wallet |
+| `clientWithdraw` | Client loses principal + fees; agent gains principal | Agent cash decreases by converted principal | Credited to operator electronic reserve |
 | `clientToClientTransaction` | Sender loses principal + fees; recipient gains principal | None | Credited to operator electronic reserve |
 
-Every transaction stores and returns `fees`, `feePercentage`, `feeCurrency`, and `feeRecipient: { type, id }` separately from principal, so commissions remain identifiable even when included in an electronic wallet balance. Deposit `feeRecipient` is `null`. The applied exchange rate and cash amount are saved with the transaction. Fees and converted cash are rounded to two decimal places using integer arithmetic; all affected balances must remain nonnegative and within the supported range. The operator electronic reserve must be initialized before collecting a nonzero transfer fee.
+Every transaction stores and returns `fees`, `feePercentage`, `feeCurrency`, and `feeRecipient: { type, id }` separately from principal, so commissions remain identifiable even when included in an electronic wallet balance. Deposit `feeRecipient` is `null`. The applied exchange rate and cash amount are saved with the transaction. Fees and converted cash are rounded to two decimal places using integer arithmetic; all affected balances must remain nonnegative and within the supported range. The operator electronic reserve must be initialized before collecting any nonzero fee. All withdrawal and client-transfer fees are credited to the operator electronic reserve in the transaction currency; agents receive only the withdrawal principal.
 
 Use a unique UUID `requestId` for each intended transaction. Retrying the same request with the same sender/key and a valid current password returns the original transaction without moving money again, even if settings have since changed. Saved monetary fields are compared directly; reusing a key with different monetary details returns `409`.
 
@@ -326,7 +326,7 @@ Role-specific data:
 | --- | --- |
 | SuperAdmin | Operator count, user totals by role, every selected operator's initial/current cash and electronic reserves, member counts by role, and aggregate agent/client wallet balances per operator |
 | Operator admin | The same management metrics, restricted to their own operator |
-| Agent | Their cash/electronic wallets, clients they created (lifetime and selected period), their transactions, fees earned, and funding/recall activity |
+| Agent | Their cash/electronic wallets, clients they created (lifetime and selected period), their transactions and funding/recall activity; transaction fees belong to the operator |
 | Client | Their wallet, deposit/withdrawal/client-transfer activity, fees paid as sender, and their recent transactions |
 
 Balances/member counts are current snapshots; the date/currency filters apply to activity. USD and CDF are always separate, never added together. Initial unset balances remain null. Each response is read in a repeatable-read transaction so balances and metrics form a consistent snapshot.
@@ -357,3 +357,31 @@ Seeding is transactional and safe to rerun: it reuses a uniquely matching DRC op
 Agents can list/search all clients in their own operator through `GET /api/operator-clients` or `GET /api/users?role=user`, including clients created by another agent. Existing name/phone search, user/operator filters, dates, and pagination remain available. They can retrieve a client by UUID through either detail endpoint.
 
 These reads expose public client identity/contact fields, never passwords or client wallet balances. Agents still cannot read other staff accounts or other operators' clients, nor edit/delete client accounts. Clients remain restricted to their own profile and balance. Their own agent profile and permitted transaction access remain unchanged.
+
+
+## Exact phone recipient lookup
+
+`POST /api/operations/transactions/recipient-lookup` requires a Bearer token and accepts `phoneNumber`, `countryNumberPrefix` (default `+243`), and `transactionType`. Supported transaction types are `clientDeposit`, `clientWithdraw`, and `clientToClientTransaction`.
+
+Agents can look up deposit clients; clients can look up withdrawal agents or transfer clients. Only an exact complete phone identity in the authenticated sender’s operator can match. National, local-leading-zero, and matching international formats are normalized. Wrong-role, other-operator, absent, and self recipients return the same `404`. Successful responses contain only `id`, `name`, `role`, `phoneNumber`, and `countryNumberPrefix`. No user directory permissions are changed, and transaction creation rechecks participants and permissions before moving funds.
+
+
+## Operator fee allocation and historical reallocation
+
+Run `npm run migration:run` before starting this version. The fee-routing migration moves previously paid withdrawal fees from each agent’s electronic wallet into that operator’s electronic reserve, in the original fee currency. It records each transfer, both wallet balances before/after, and the original transaction ID in `transaction_fee_reallocations`. Original transaction amounts and balance-change history are retained; `fee_reallocated_at` records the correction. Receipts return the effective operator `feeRecipient` and expose `originalFeeRecipient` for reallocated history.
+
+The migration runs atomically with wallet writes locked. Insufficient agent funds, uninitialized operator reserves, or overflow abort the whole migration. Re-running migrations does not collect fees twice. Reverting after reallocations or new withdrawals is refused rather than erasing financial history.
+
+Manager dashboard operators include `feesCollected: { USD, CDF }`: cumulative lifetime fees credited to their electronic reserve, including reallocated fees. These totals are independent of activity date/currency filters. The UI labels them **Frais encaissés (cumul)**. They describe collected revenue, not earmarked funds still available after subsequent funding or reserve movements. USD and CDF are never combined.
+
+
+## Local network access and public health check
+
+The HTTP listener binds explicitly to `0.0.0.0` and retains the configured `PORT` (currently 3000). PostgreSQL host, port, credentials, TLS, and business logic are unchanged; only the API and frontend need LAN access. Hostname/mDNS and firewall setup remain operating-system tasks.
+
+`GET /api/health` is unauthenticated and returns `{ "status": "ok", "service": "mobile-agent-backend" }` with `Cache-Control: no-store`. It is a lightweight liveness check with no database query. The frontend probes once at startup, supporting both ports 3000 and 8000; do not start an extra backend just to satisfy discovery. Explicit frontend `API_BASE_URL` settings remain supported. If an existing `CORS_ORIGINS` is set, add the exact LAN frontend origin to it. Production still defaults to no cross-origin access.
+
+For browser access on other devices, use `agentMobileMoney/scripts/serve-lan.ps1` and open `http://testpc.local:8080`. This serves a self-contained web build without renderer/font CDN dependencies. See the frontend README for APKs, HTTPS deployment, browser session storage, and optional URL overrides.
+
+
+When the web frontend is opened using this computer’s private LAN IP (for example `http://192.168.1.75:8080`), it discovers the backend at the same host on ports 3000/8000. Development CORS defaults also include exact origins on port 8080 for the server’s own private IPv4 interfaces and hostname. Explicit `CORS_ORIGINS` settings and production disable this automatic addition. If DHCP changes the PC’s IP, restart the backend to refresh its interface list. Opening the public health URL from a phone is still the first connectivity check; CORS does not open firewall ports or start a stopped backend.

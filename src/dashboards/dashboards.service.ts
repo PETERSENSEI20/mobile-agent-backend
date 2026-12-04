@@ -52,8 +52,8 @@ export class DashboardsService {
         transaction_currency AS currency, count(*)::int AS count,
         sum(transaction_amount)::float8 AS "principalAmount", sum(fees)::float8 AS fees,
         COALESCE(sum(fees) FILTER (WHERE $2::uuid IS NULL OR sending_person_id = $2), 0)::float8 AS "feesPaid",
-        COALESCE(sum(fees) FILTER (WHERE fee_recipient_type = 'agent'), 0)::float8 AS "agentFees",
-        COALESCE(sum(fees) FILTER (WHERE fee_recipient_type = 'operator'), 0)::float8 AS "operatorFees"
+        COALESCE(sum(fees) FILTER (WHERE fee_recipient_type = 'agent' AND fee_reallocated_at IS NULL), 0)::float8 AS "agentFees",
+        COALESCE(sum(fees) FILTER (WHERE fee_recipient_type = 'operator' OR fee_reallocated_at IS NOT NULL), 0)::float8 AS "operatorFees"
         FROM transactions WHERE ${transactionScope}
         GROUP BY transaction_type, transaction_currency ORDER BY transaction_type, transaction_currency`, parameters);
 
@@ -144,6 +144,12 @@ export class DashboardsService {
       SELECT 'clients', operator_id, 0, 0, sum(usd_balance)::float8, sum(cdf_balance)::float8
       FROM operator_clients WHERE ($1::uuid IS NULL OR operator_id = $1) GROUP BY operator_id`, [operatorId]);
 
+    const fees = await database.query(`SELECT operator_id AS "operatorId", transaction_currency AS currency,
+      sum(fees)::text AS amount FROM transactions
+      WHERE ($1::uuid IS NULL OR operator_id = $1)
+      AND (fee_recipient_type = 'operator' OR fee_reallocated_at IS NOT NULL)
+      GROUP BY operator_id, transaction_currency`, [operatorId]);
+
     return {
       operatorCount: operators.length,
       usersByRole: members.reduce((counts: Record<string, number>, member: { role: string; count: number }) => {
@@ -158,6 +164,10 @@ export class DashboardsService {
         realActualCash: this.pair(operator.real_actual_cash_usd, operator.real_actual_cash_cdf),
         electronicInitialBalance: this.pair(operator.electronic_initial_balance_usd, operator.electronic_initial_balance_cdf),
         electronicActualBalance: this.pair(operator.electronic_actual_balance_usd, operator.electronic_actual_balance_cdf),
+        feesCollected: this.pair(
+          fees.find((fee: { operatorId: string; currency: string }) => fee.operatorId === operator.id && fee.currency === 'USD')?.amount ?? '0',
+          fees.find((fee: { operatorId: string; currency: string }) => fee.operatorId === operator.id && fee.currency === 'CDF')?.amount ?? '0',
+        ),
         usersByRole: members.filter((member: { operatorId: string }) => member.operatorId === operator.id)
           .reduce((counts: Record<string, number>, member: { role: string; count: number }) => {
             counts[member.role] = member.count;

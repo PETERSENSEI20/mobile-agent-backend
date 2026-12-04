@@ -19,6 +19,8 @@ import { ListTransactionsDto } from './dto/list-transactions.dto';
 import { BalanceChange, Transaction } from './entities/transaction.entity';
 import { TransactionType } from './enums/transaction-type.enum';
 import { USER_PASSWORD_PATTERN } from '../../common/constants/credentials';
+import { normalizePhoneNumber } from '../../users/utils/phone-number';
+import { LookupRecipientDto } from './dto/lookup-recipient.dto';
 
 @Injectable()
 export class TransactionsService {
@@ -26,6 +28,27 @@ export class TransactionsService {
     @InjectRepository(Transaction)
     private readonly transactions: Repository<Transaction>,
   ) {}
+
+  async lookupRecipient(dto: LookupRecipientDto, actor: User) {
+    const deposit = dto.transactionType === TransactionType.ClientDeposit;
+    if (!actor.operatorId || actor.role !== (deposit ? UserRole.Agent : UserRole.User)) {
+      throw new ForbiddenException('Only the sending agent or client may look up a recipient');
+    }
+    const recipient = await this.transactions.manager.getRepository(User).findOneBy({
+      phoneNumber: normalizePhoneNumber(dto.phoneNumber.replace(/[ ()-]/g, ''), dto.countryNumberPrefix),
+      countryNumberPrefix: dto.countryNumberPrefix,
+      operatorId: actor.operatorId,
+      role: dto.transactionType === TransactionType.ClientWithdraw ? UserRole.Agent : UserRole.User,
+    });
+    if (!recipient || recipient.id === actor.id) throw new NotFoundException('Transaction recipient not found');
+    return {
+      id: recipient.id,
+      name: recipient.name,
+      role: recipient.role,
+      phoneNumber: recipient.phoneNumber,
+      countryNumberPrefix: recipient.countryNumberPrefix,
+    };
+  }
 
   async create(dto: CreateTransactionDto, actor: User) {
     const isDeposit = dto.transactionType === TransactionType.ClientDeposit;
@@ -210,21 +233,6 @@ export class TransactionsService {
           recipient.id, 'userBalance', electronicCurrency, receivingClient[clientField], principal,
         );
 
-        feeRecipientType = 'operator';
-        feeRecipientId = operator.id;
-
-        if (fees > 0n) {
-          if (operator.electronicInitialBalanceInUsd === null) {
-            throw new ConflictException('Initialize the operator electronic balance before collecting fees');
-          }
-
-          const field = electronicCurrency === Currency.USD
-            ? 'electronicActualBalanceInUsd'
-            : 'electronicActualBalanceInCdf';
-
-          operator[field] = record(operator.id, 'operatorElectronicBalance', electronicCurrency, operator[field], fees);
-          await operators.update(operator.id, { [field]: operator[field] });
-        }
       } else {
         const agentUser = isDeposit ? sender : recipient;
         const agents = manager.getRepository(Agent);
@@ -242,7 +250,7 @@ export class TransactionsService {
 
         agent[electronicField] = record(
           agent.userId, 'agentElectronicBalance', electronicCurrency,
-          agent[electronicField], isDeposit ? -principal : principal + fees,
+          agent[electronicField], isDeposit ? -principal : principal,
         );
 
         agent[cashField] = record(
@@ -250,12 +258,25 @@ export class TransactionsService {
           agent[cashField], isDeposit ? cash! : -cash!,
         );
 
-        if (!isDeposit) {
-          feeRecipientType = 'agent';
-          feeRecipientId = agent.userId;
-        }
-
         await agents.save(agent);
+      }
+
+      if (!isDeposit) {
+        feeRecipientType = 'operator';
+        feeRecipientId = operator.id;
+
+        if (fees > 0n) {
+          if (operator.electronicInitialBalanceInUsd === null) {
+            throw new ConflictException('Initialize the operator electronic balance before collecting fees');
+          }
+
+          const field = electronicCurrency === Currency.USD
+            ? 'electronicActualBalanceInUsd'
+            : 'electronicActualBalanceInCdf';
+
+          operator[field] = record(operator.id, 'operatorElectronicBalance', electronicCurrency, operator[field], fees);
+          await operators.update(operator.id, { [field]: operator[field] });
+        }
       }
 
       for (const profile of clientProfiles.values()) {
@@ -279,6 +300,7 @@ export class TransactionsService {
         feePercentage,
         feeRecipientType,
         feeRecipientId,
+        feeAllocationVersion: 2,
         balanceChanges: changes,
       });
 
@@ -366,7 +388,9 @@ export class TransactionsService {
       fees: transaction.fees,
       feePercentage: transaction.feePercentage,
       feeCurrency: transaction.transactionCurrency,
-      feeRecipient: transaction.feeRecipientType === null ? null : {
+      feeReallocatedAt: transaction.feeReallocatedAt ?? null,
+      originalFeeRecipient: transaction.feeReallocatedAt ? { type: transaction.feeRecipientType, id: transaction.feeRecipientId } : undefined,
+      feeRecipient: transaction.feeReallocatedAt ? { type: 'operator', id: transaction.operatorId } : transaction.feeRecipientType === null ? null : {
         type: transaction.feeRecipientType,
         id: transaction.feeRecipientId,
       },

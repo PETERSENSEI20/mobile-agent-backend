@@ -118,6 +118,7 @@ describeDatabase('Wallet flows against isolated PostgreSQL schema', () => {
     // Exercise reversal while the new schema has no money or history yet.
     await database.undoLastMigration();
     await database.undoLastMigration();
+    await database.undoLastMigration();
 
     const legacyId = randomUUID();
 
@@ -242,7 +243,7 @@ describeDatabase('Wallet flows against isolated PostgreSQL schema', () => {
 
     await request(app.getHttpServer()).post(adjustmentPath)
       .set('Authorization', await authorization(agent))
-      .send({ agentId: agent.id, target: 'agentCashBalance', adjustmentType: 'positive', adjustmentAmount: 1, currency: 'USD' })
+      .send({ reason: 'Permission check', agentId: agent.id, target: 'agentCashBalance', adjustmentType: 'positive', adjustmentAmount: 1, currency: 'USD' })
       .expect(403);
 
     const profile = await request(app.getHttpServer()).get(`/api/agents/${agent.id}`)
@@ -255,7 +256,7 @@ describeDatabase('Wallet flows against isolated PostgreSQL schema', () => {
       .set('Authorization', await authorization(firstClient)).expect(403);
   });
 
-  it('settles cross-currency deposits and withdrawals using the operator rate and separately records agent fees', async () => {
+  it('settles cross-currency deposits and withdrawals using the operator rate and credits all fees to the operator', async () => {
     expect((await fund('agentElectronicBalance', 100)).status).toBe(201);
 
     const requestId = randomUUID();
@@ -281,15 +282,40 @@ describeDatabase('Wallet flows against isolated PostgreSQL schema', () => {
       fees: 0.1,
       feePercentage: 10,
       feeCurrency: 'USD',
-      feeRecipient: { type: 'agent', id: agent.id },
+      feeRecipient: { type: 'operator', id: operatorId },
       cashAmount: 2500,
     });
 
     expect((await client(firstClient)).usdBalance).toBe(0.9);
-    expect((await wallet()).electronicUsd).toBe(99.1);
+    expect((await wallet()).electronicUsd).toBe(99);
     expect((await wallet()).cashCdf).toBe(2500);
-    expect((await reserve()).electronicActualBalanceInUsd).toBe(900);
+    expect((await reserve()).electronicActualBalanceInUsd).toBe(900.1);
     expect(withdrawal.body.balanceChanges.every((change: { ownerId: string }) => change.ownerId === firstClient.id)).toBe(true);
+  });
+
+  it('collects withdrawal fees in separate reserves and dashboard totals exactly once', async () => {
+    expect((await fund('agentElectronicBalance', 100)).status).toBe(201);
+    expect((await transact(agent, firstClient, 'clientDeposit', 10)).status).toBe(201);
+    const requestId = randomUUID();
+    const responses = await Promise.all([
+      transact(firstClient, agent, 'clientWithdraw', 1, { requestId }),
+      transact(firstClient, agent, 'clientWithdraw', 1, { requestId }),
+    ]);
+    expect(responses.map((response) => response.status)).toEqual([201, 201]);
+    expect(responses[0].body.id).toBe(responses[1].body.id);
+    expect((await reserve()).electronicActualBalanceInUsd).toBe(900.1);
+    expect((await wallet()).electronicUsd).toBe(91);
+    expect((await client(firstClient)).usdBalance).toBe(8.9);
+    await request(app.getHttpServer()).post(adjustmentPath).set('Authorization', await authorization(admin))
+      .send({ reason: 'CDF float', agentId: agent.id, target: 'agentElectronicBalance', adjustmentAmount: 1000, adjustmentType: 'positive', currency: 'CDF' }).expect(201);
+    expect((await transact(agent, firstClient, 'clientDeposit', 100, { transactionCurrency: 'CDF' })).status).toBe(201);
+    expect((await transact(firstClient, agent, 'clientWithdraw', 10, { transactionCurrency: 'CDF' })).status).toBe(201);
+    expect((await wallet()).electronicCdf).toBe(910);
+    expect((await reserve()).electronicActualBalanceInCdf).toBe(999001);
+    const overview = await request(app.getHttpServer()).get('/api/dashboards/operator-admin?currency=USD')
+      .set('Authorization', await authorization(admin)).expect(200);
+    expect(overview.body.operators[0].feesCollected).toEqual({ USD: 0.1, CDF: 1 });
+    expect(overview.body.activity.transactionsByTypeAndCurrency.find((row: any) => row.type === 'clientWithdraw')).toMatchObject({ agentFees: 0, operatorFees: 0.1 });
   });
 
   it('settles client transfers and credits electronic commission only to the operator', async () => {
@@ -356,7 +382,7 @@ describeDatabase('Wallet flows against isolated PostgreSQL schema', () => {
       FOR EACH ROW EXECUTE FUNCTION "test_reject_transaction"()`);
 
     try {
-      expect((await transact(agent, firstClient, 'clientDeposit', 1)).status).toBe(500);
+      expect((await transact(firstClient, secondClient, 'clientToClientTransaction', 0.5)).status).toBe(500);
     } finally {
       await database.query(`DROP TRIGGER "test_reject_transaction" ON "transactions"`);
       await database.query(`DROP FUNCTION "test_reject_transaction"()`);
@@ -365,6 +391,7 @@ describeDatabase('Wallet flows against isolated PostgreSQL schema', () => {
     expect((await client(firstClient)).usdBalance).toBe(1);
     expect((await wallet()).electronicUsd).toBe(9);
     expect((await wallet()).cashUsd).toBe(0);
+    expect((await reserve()).electronicActualBalanceInUsd).toBe(990);
     expect(await database.getRepository(Transaction).countBy({ operatorId })).toBe(1);
     expect(await database.getRepository(MoneyAdjustment).countBy({ operatorId })).toBe(1);
   });
@@ -638,7 +665,7 @@ describeDatabase('Wallet flows against isolated PostgreSQL schema', () => {
     const agentView = await request(app.getHttpServer()).get('/api/dashboards/agents?recentLimit=1')
       .set('Authorization', await authorization(agent)).expect(200);
 
-    expect(agentView.body.agentElectronicBalance.USD).toBe(91.1);
+    expect(agentView.body.agentElectronicBalance.USD).toBe(91);
     expect(agentView.body.agentCashBalance.USD).toBe(9);
     expect(agentView.body.clientsCreated).toMatchObject({ total: 1, duringPeriod: 1 });
     expect(agentView.body.activity.currentWeek.transactions).toBe(2);
@@ -657,7 +684,7 @@ describeDatabase('Wallet flows against isolated PostgreSQL schema', () => {
 
     expect(adminView.body.operatorCount).toBe(1);
     expect(adminView.body.operators[0].id).toBe(operatorId);
-    expect(adminView.body.operators[0].electronicActualBalance.USD).toBe(900.04);
+    expect(adminView.body.operators[0].electronicActualBalance.USD).toBe(900.14);
     expect(adminView.body.activity.transactionCount).toBe(3);
 
     const general = await request(app.getHttpServer()).get(`/api/dashboards/super-admin?operatorId=${operatorId}`)

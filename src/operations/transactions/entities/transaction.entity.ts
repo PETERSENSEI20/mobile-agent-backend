@@ -26,13 +26,18 @@ export interface BalanceChange {
   AND "sending_person_id" <> "receiving_person_id"
 `)
 @Check('CHK_transactions_fees', `
-  "fees" = round("transaction_amount" * "fee_percentage" / 100, 2)
+  "fee_allocation_version" IN (1, 2)
+  AND "fees" = round("transaction_amount" * "fee_percentage" / 100, 2)
   AND CASE "transaction_type"
     WHEN 'clientDeposit' THEN "fees" = 0 AND "fee_percentage" = 0
       AND "fee_recipient_type" IS NULL AND "fee_recipient_id" IS NULL
       AND "cash_currency" IS NOT NULL AND "cash_amount" IS NOT NULL
-    WHEN 'clientWithdraw' THEN "fee_recipient_type" IS NOT DISTINCT FROM 'agent'
-      AND "fee_recipient_id" IS NOT DISTINCT FROM "receiving_person_id"
+    WHEN 'clientWithdraw' THEN (
+      ("fee_allocation_version" = 1 AND "fee_recipient_type" IS NOT DISTINCT FROM 'agent'
+        AND "fee_recipient_id" IS NOT DISTINCT FROM "receiving_person_id")
+      OR ("fee_allocation_version" = 2 AND "fee_recipient_type" IS NOT DISTINCT FROM 'operator'
+        AND "fee_recipient_id" IS NOT DISTINCT FROM "operator_id")
+      )
       AND "cash_currency" IS NOT NULL AND "cash_amount" IS NOT NULL
     ELSE "fee_recipient_type" IS NOT DISTINCT FROM 'operator'
       AND "fee_recipient_id" IS NOT DISTINCT FROM "operator_id"
@@ -106,6 +111,12 @@ export class Transaction {
 
   @Column({ name: 'fee_recipient_id', type: 'uuid', nullable: true })
   feeRecipientId: string | null;
+
+  @Column({ name: 'fee_allocation_version', type: 'smallint', default: 2 })
+  feeAllocationVersion: number;
+
+  @Column({ name: 'fee_reallocated_at', type: 'timestamptz', nullable: true })
+  feeReallocatedAt: Date | null;
 
   @Column({ name: 'balance_changes', type: 'jsonb' })
   balanceChanges: BalanceChange[];

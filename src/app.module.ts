@@ -11,8 +11,10 @@ import { OperationsModule } from './operations/operations.module';
 import { AgentsModule } from './agents/agents.module';
 import { OperatorClientsModule } from './operator-clients/operator-clients.module';
 import { OperatorSettingsModule } from './operator-settings/operator-settings.module';
+import { HealthController } from './health.controller';
 
 @Module({
+  controllers: [HealthController],
   imports: [
     ConfigModule.forRoot({ isGlobal: true, validate: validateEnvironment }),
     TypeOrmModule.forRootAsync({

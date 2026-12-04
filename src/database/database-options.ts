@@ -1,3 +1,4 @@
+import { RouteFeesToOperator1796774400000 } from './migrations/1796774400000-route-fees-to-operator';
 import { DataSourceOptions } from 'typeorm';
 import { User } from '../users/entities/user.entity';
 import { CreateUsers1796169600000 } from './migrations/1796169600000-create-users';
@@ -41,6 +42,7 @@ export function databaseOptions(env: DatabaseEnvironment): DataSourceOptions {
       RemoveTransactionFingerprint1796515200000,
       UpdateUserProvisioning1796601600000,
       AddAdjustmentReasonsAndUserCreators1796688000000,
+      RouteFeesToOperator1796774400000,
     ],
     synchronize: false,
     migrationsRun: false,
